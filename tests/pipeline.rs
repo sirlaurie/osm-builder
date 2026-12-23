@@ -43,7 +43,7 @@ fn rebuild_reads_the_original_pbf_and_writes_a_new_release_without_cloud_setting
         format!("{:x}", Md5::digest(&original)),
     )
     .unwrap();
-    fs::write(work.path().join("source.url"), "https://download.geofabrik.de/australia-oceania/australia/new-south-wales-latest.osm.pbf\n").unwrap();
+    fs::write(work.path().join("source.url"), "https://download.geofabrik.de/australia-oceania/australia/new-south-wales/new-south-wales-latest.osm.pbf\n").unwrap();
     fs::write(
         work.path().join("coverage.json"),
         serde_json::to_vec(

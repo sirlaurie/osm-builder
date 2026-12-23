@@ -75,6 +75,43 @@ fn pbf_header_and_checksum_identify_the_regional_snapshot() {
 }
 
 #[test]
+fn pbf_header_in_the_geofabrik_directory_layout_maps_to_the_stored_source_key() {
+    let work = common::work("source-directory-header-");
+    let pbf = common::write_pbf(
+        work.path(),
+        "source",
+        "<osm version=\"0.6\"><node id=\"1\" version=\"1\" lat=\"0\" lon=\"0\"/></osm>",
+        &[
+            ("osmosis_replication_timestamp", "2026-12-22T21:21:12Z"),
+            ("osmosis_replication_sequence_number", "5006"),
+            (
+                "osmosis_replication_base_url",
+                "https://download.geofabrik.de/europe/monaco/updates",
+            ),
+        ],
+    );
+    let checksum = checksum(&pbf);
+    let snapshot = source::stamp(
+        &pbf,
+        &checksum,
+        "https://download.geofabrik.de/europe/monaco-updates",
+    )
+    .unwrap();
+    assert_eq!(
+        snapshot.replication_url,
+        "https://download.geofabrik.de/europe/monaco-updates"
+    );
+    assert!(
+        source::stamp(
+            &pbf,
+            &checksum,
+            "https://download.geofabrik.de/europe/andorra-updates"
+        )
+        .is_err()
+    );
+}
+
+#[test]
 fn pbf_missing_regional_header_cannot_initialize_replication() {
     let work = common::work("source-missing-");
     let pbf = common::write_pbf(
@@ -191,7 +228,7 @@ fn source_identity_binds_provider_to_canonical_url_and_matching_downloads() {
     assert_eq!(identity.provider, source::SourceProvider::Geofabrik);
     assert_eq!(
         identity.checksum_url().unwrap(),
-        "https://download.geofabrik.de/europe/france-latest.osm.pbf.md5"
+        "https://download.geofabrik.de/europe/france/france-latest.osm.pbf.md5"
     );
 }
 

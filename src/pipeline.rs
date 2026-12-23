@@ -801,7 +801,7 @@ impl Operations<'_> {
         let work = tempfile::Builder::new().prefix("init-").tempdir_in(data)?;
         let anchor = self.downloader.remote_state(
             self.runtime,
-            &metadata.replication_url,
+            &source::replication_fetch_url(&metadata.replication_url),
             work.path(),
             Some(metadata.sequence),
         )?;
@@ -856,7 +856,7 @@ impl Operations<'_> {
         let work = tempfile::Builder::new()
             .prefix("replication-")
             .tempdir_in(data)?;
-        let url = string(&current, "replicationUrl")?.to_owned();
+        let url = source::replication_fetch_url(string(&current, "replicationUrl")?);
         let anchor = self.downloader.remote_state(
             self.runtime,
             &url,
@@ -1239,7 +1239,14 @@ fn cleanup_sources(entry: &Region, record: &Value) -> Result<Vec<String>> {
         "Invalid cleanup sources"
     );
     for source in &sources {
-        if source == &entry.source_url() {
+        // Records written before the 2026-12 Geofabrik layout carry `{extract}-latest.osm.pbf`.
+        if source == &entry.source_url()
+            || *source
+                == format!(
+                    "https://download.geofabrik.de/{}-latest.osm.pbf",
+                    entry.extract
+                )
+        {
             continue;
         }
         let extract = source
@@ -5324,7 +5331,7 @@ mod tests {
                         "properties": {
                             "id": "japan",
                             "iso3166-1:alpha2": ["JP"],
-                            "urls": { "pbf": "https://download.geofabrik.de/asia/japan-latest.osm.pbf" }
+                            "urls": { "pbf": "https://download.geofabrik.de/asia/japan/japan-latest.osm.pbf" }
                         }
                     },
                     {
@@ -5332,7 +5339,7 @@ mod tests {
                         "properties": {
                             "id": "china",
                             "iso3166-1:alpha2": ["CN"],
-                            "urls": { "pbf": "https://download.geofabrik.de/asia/china-latest.osm.pbf" }
+                            "urls": { "pbf": "https://download.geofabrik.de/asia/china/china-latest.osm.pbf" }
                         }
                     },
                     {
@@ -5340,7 +5347,7 @@ mod tests {
                         "properties": {
                             "id": "kazakhstan",
                             "iso3166-1:alpha2": ["KZ"],
-                            "urls": { "pbf": "https://download.geofabrik.de/asia/kazakhstan-latest.osm.pbf" }
+                            "urls": { "pbf": "https://download.geofabrik.de/asia/kazakhstan/kazakhstan-latest.osm.pbf" }
                         }
                     },
                     {
@@ -5348,7 +5355,7 @@ mod tests {
                         "properties": {
                             "id": "peru",
                             "iso3166-1:alpha2": ["PE"],
-                            "urls": { "pbf": "https://download.geofabrik.de/south-america/peru-latest.osm.pbf" }
+                            "urls": { "pbf": "https://download.geofabrik.de/south-america/peru/peru-latest.osm.pbf" }
                         }
                     }
                 ]

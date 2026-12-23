@@ -68,11 +68,11 @@ impl SourceIdentity {
     pub fn source_url(&self) -> Result<String> {
         self.validate()?;
         Ok(match self.provider {
-            SourceProvider::Geofabrik => format!(
-                "{}-latest.osm.pbf",
+            SourceProvider::Geofabrik => geofabrik_source_url(
                 self.replication_url
-                    .strip_suffix("-updates")
-                    .context("Invalid Geofabrik source identity")?
+                    .strip_prefix("https://download.geofabrik.de/")
+                    .and_then(|path| path.strip_suffix("-updates"))
+                    .context("Invalid Geofabrik source identity")?,
             ),
             SourceProvider::OsmFrance => format!(
                 "https://download.openstreetmap.fr/extracts/{}.osm.pbf",
@@ -119,15 +119,38 @@ pub struct Region {
 
 impl Region {
     pub fn source_url(&self) -> String {
-        format!(
-            "https://download.geofabrik.de/{}-latest.osm.pbf",
-            self.extract
-        )
+        geofabrik_source_url(&self.extract)
     }
 
     pub fn updates_url(&self) -> String {
         format!("https://download.geofabrik.de/{}-updates", self.extract)
     }
+}
+
+// Since 2026-12 Geofabrik serves `{extract}/{leaf}-latest.osm.pbf` and `{extract}/updates`.
+// Source identities keep the older `{extract}-updates` spelling: R2 manifests, index metadata
+// and osm-worker compare it as a key. Only downloads use the directory layout.
+fn geofabrik_source_url(extract: &str) -> String {
+    let leaf = extract.rsplit('/').next().unwrap_or(extract);
+    format!("https://download.geofabrik.de/{extract}/{leaf}-latest.osm.pbf")
+}
+
+pub fn replication_fetch_url(identity: &str) -> String {
+    match identity
+        .strip_prefix("https://download.geofabrik.de/")
+        .and_then(|path| path.strip_suffix("-updates"))
+    {
+        Some(extract) => format!("https://download.geofabrik.de/{extract}/updates"),
+        None => identity.to_owned(),
+    }
+}
+
+fn catalog_extract(pbf: &str) -> Option<&str> {
+    let (extract, leaf) = pbf
+        .strip_prefix("https://download.geofabrik.de/")?
+        .strip_suffix("-latest.osm.pbf")?
+        .rsplit_once('/')?;
+    (extract.rsplit('/').next() == Some(leaf)).then_some(extract)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -396,10 +419,7 @@ pub fn resolve_missing_countries(
         let Some(pbf) = feature["properties"]["urls"]["pbf"].as_str() else {
             continue;
         };
-        let Some(extract) = pbf
-            .strip_prefix("https://download.geofabrik.de/")
-            .and_then(|value| value.strip_suffix("-latest.osm.pbf"))
-        else {
+        let Some(extract) = catalog_extract(pbf) else {
             continue;
         };
         if !valid_extract(extract) || !special_extract_countries(extract).is_empty() {
@@ -589,6 +609,10 @@ pub fn replication_url(value: &str) -> Result<String> {
     );
     let url = reqwest::Url::parse(value).context("Invalid Geofabrik replication URL")?;
     let path = url.path().trim_end_matches('/');
+    let path = match path.strip_suffix("/updates") {
+        Some(extract) => format!("{extract}-updates"),
+        None => path.to_owned(),
+    };
     ensure!(
         matches!(url.scheme(), "http" | "https")
             && url.host_str() == Some("download.geofabrik.de")
@@ -905,12 +929,58 @@ mod tests {
             "https://download.geofabrik.de/europe/france-updates?q=1",
             "https://user@download.geofabrik.de/europe/france-updates",
             "file:///europe/france-updates",
+            "https://download.geofabrik.de/updates",
         ] {
             assert!(replication_url(invalid).is_err());
         }
         assert_eq!(sequence_path(42).unwrap(), "000/000/042");
         assert_eq!(sequence_path(999_999_999).unwrap(), "999/999/999");
         assert!(sequence_path(1_000_000_000).is_err());
+    }
+
+    #[test]
+    fn geofabrik_directory_urls_keep_the_stored_source_key() {
+        let work = work();
+        let index = work.path().join("index.json");
+        let output = work.path().join("job");
+        let region = Region {
+            id: "lt".into(),
+            extract: "europe/lithuania".into(),
+        };
+        let feature = serde_json::json!({"properties":{"urls":{
+            "pbf":"https://download.geofabrik.de/europe/lithuania/lithuania-latest.osm.pbf",
+            "updates":"https://download.geofabrik.de/europe/lithuania/updates"
+        }},"geometry":{"type":"Polygon","coordinates":[[[0,0],[1,0],[1,1],[0,0]]]}});
+        fs::write(
+            &index,
+            serde_json::to_vec(&serde_json::json!({"features":[feature]})).unwrap(),
+        )
+        .unwrap();
+        prepare(&region, &index, &output).unwrap();
+        assert_eq!(
+            fs::read_to_string(output.join("updates.url"))
+                .unwrap()
+                .trim(),
+            "https://download.geofabrik.de/europe/lithuania-updates"
+        );
+        let identity = SourceIdentity::from_replication_url(
+            "https://download.geofabrik.de/europe/germany/bayern/updates",
+        )
+        .unwrap();
+        assert_eq!(
+            identity.replication_url,
+            "https://download.geofabrik.de/europe/germany/bayern-updates"
+        );
+        assert_eq!(
+            identity.source_url().unwrap(),
+            "https://download.geofabrik.de/europe/germany/bayern/bayern-latest.osm.pbf"
+        );
+        assert_eq!(
+            replication_fetch_url(&identity.replication_url),
+            "https://download.geofabrik.de/europe/germany/bayern/updates"
+        );
+        let osm_france = "https://download.openstreetmap.fr/replication/europe/france/minute";
+        assert_eq!(replication_fetch_url(osm_france), osm_france);
     }
 
     #[test]
@@ -923,35 +993,35 @@ mod tests {
                     "properties": {
                         "id": "us",
                         "iso3166-1:alpha2": ["US"],
-                        "urls": { "pbf": "https://download.geofabrik.de/north-america/us-latest.osm.pbf" }
+                        "urls": { "pbf": "https://download.geofabrik.de/north-america/us/us-latest.osm.pbf" }
                     }
                 },
                 {
                     "properties": {
                         "id": "china",
                         "iso3166-1:alpha2": ["CN"],
-                        "urls": { "pbf": "https://download.geofabrik.de/asia/china-latest.osm.pbf" }
+                        "urls": { "pbf": "https://download.geofabrik.de/asia/china/china-latest.osm.pbf" }
                     }
                 },
                 {
                     "properties": {
                         "id": "russia",
                         "iso3166-1:alpha2": ["RU"],
-                        "urls": { "pbf": "https://download.geofabrik.de/russia-latest.osm.pbf" }
+                        "urls": { "pbf": "https://download.geofabrik.de/russia/russia-latest.osm.pbf" }
                     }
                 },
                 {
                     "properties": {
                         "id": "chile",
                         "iso3166-1:alpha2": ["CL"],
-                        "urls": { "pbf": "https://download.geofabrik.de/south-america/chile-latest.osm.pbf" }
+                        "urls": { "pbf": "https://download.geofabrik.de/south-america/chile/chile-latest.osm.pbf" }
                     }
                 },
                 {
                     "properties": {
                         "id": "philippines",
                         "iso3166-1:alpha2": ["PH"],
-                        "urls": { "pbf": "https://download.geofabrik.de/asia/philippines-latest.osm.pbf" }
+                        "urls": { "pbf": "https://download.geofabrik.de/asia/philippines/philippines-latest.osm.pbf" }
                     }
                 }
             ]
